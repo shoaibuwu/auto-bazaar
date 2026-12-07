@@ -18,6 +18,7 @@ const SavedCarsPage = lazy(() => import("./pages/SavedCarsPage"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
 const NotificationsPage = lazy(() => import("./pages/NotificationsPage"));
 const BuyerDashboardPage = lazy(() => import("./pages/BuyerDashboardPage"));
+const SellerDashboardPage = lazy(() => import("./pages/SellerDashboardPage"));
 
 const PageLoader = () => (
   <div className="min-h-[60vh] flex items-center justify-center">
@@ -345,6 +346,10 @@ export default function App() {
                 onOpenAuth={() => setIsAuthModalOpen(true)}
               />
             }
+          />
+          <Route
+            path="/seller-dashboard"
+            element={<SellerDashboardPage onOpenAuth={() => setIsAuthModalOpen(true)} />}
           />
         </Routes>
         </Suspense>

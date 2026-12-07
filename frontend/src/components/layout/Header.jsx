@@ -325,6 +325,15 @@ export default function Header({
                       </Link>
 
                       <Link
+                        to="/seller-dashboard"
+                        onClick={() => setIsDropdownOpen(false)}
+                        className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-on-surface hover:bg-surface-container rounded-lg transition-colors"
+                      >
+                        <span className="material-symbols-outlined text-base">storefront</span>
+                        <span>Seller Dashboard</span>
+                      </Link>
+
+                      <Link
                         to="/notifications"
                         onClick={() => setIsDropdownOpen(false)}
                         className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-on-surface hover:bg-surface-container rounded-lg transition-colors"
