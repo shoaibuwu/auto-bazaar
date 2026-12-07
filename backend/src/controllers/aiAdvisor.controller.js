@@ -52,7 +52,7 @@ export const syncEmbeddings = asyncHandler(async (req, res) => {
  * @access  Public
  */
 export const mcpChat = asyncHandler(async (req, res) => {
-  const { query, history = [] } = req.body;
+  const { query, history = [], carContext = null } = req.body;
 
   if (!query || typeof query !== "string" || !query.trim()) {
     throw new ApiError(400, "A valid question or search query is required");
@@ -61,6 +61,8 @@ export const mcpChat = asyncHandler(async (req, res) => {
   const result = await chatWithMcp({
     query: query.trim(),
     conversationHistory: Array.isArray(history) ? history : [],
+    carContext: carContext && typeof carContext === "object" ? carContext : null,
+    user: req.user || null,
   });
 
   return res
@@ -74,7 +76,7 @@ export const mcpChat = asyncHandler(async (req, res) => {
  * @access  Public
  */
 export const mcpChatStream = async (req, res) => {
-  const { query, history = [] } = req.body || {};
+  const { query, history = [], carContext = null } = req.body || {};
 
   if (!query || typeof query !== "string" || !query.trim()) {
     return res.status(400).json({ success: false, message: "A valid question or search query is required" });
@@ -103,6 +105,8 @@ export const mcpChatStream = async (req, res) => {
     await streamChatWithMcp({
       query: query.trim(),
       conversationHistory: Array.isArray(history) ? history : [],
+      carContext: carContext && typeof carContext === "object" ? carContext : null,
+      user: req.user || null,
       onEvent: sendEvent,
     });
   } catch (err) {

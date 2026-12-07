@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createAutobazaarMcpServer } from "../mcp/autobazaarMcpServer.js";
+import { createAutobazaarMcpServer, mcpAuthStorage } from "../mcp/autobazaarMcpServer.js";
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
 const MCP_CHAT_MODEL = process.env.OLLAMA_CHAT_MODEL || "autobazaar-advisor";
@@ -233,7 +233,7 @@ function looksLikeInventoryQuery(query) {
  * Resolves clear single-intent queries directly to an MCP tool call in ~15ms,
  * skipping the extra LLM tool-selection pass and eliminating small-model arg mistakes.
  */
-function planFastMcpCall(query) {
+function planFastMcpCall(query, carContext = null) {
   const q = String(query || "").toLowerCase().trim();
   if (!q) return null;
 
@@ -250,6 +250,44 @@ function planFastMcpCall(query) {
     "gujranwala",
   ];
   const matchedCity = cities.find((c) => new RegExp(`\\b${c}\\b`, "i").test(q));
+
+  // 0. Interactive Action Intents (save favorite / book inspection / send inquiry)
+  const carTitleHint = carContext?.title || matchedModel || matchedMake || undefined;
+  const targetRef = carContext?.carId
+    ? { carId: String(carContext.carId) }
+    : carTitleHint
+    ? { titleQuery: carTitleHint }
+    : {};
+
+  if (/\b(save|favorites?|favourites?|bookmark|wishlist|unsave|unfavorite)\b/i.test(q) && (carContext?.carId || carTitleHint)) {
+    const removeIntent = /\b(remove|unsave|unfavorite|delete)\b/i.test(q);
+    return {
+      name: "save_car_to_favorites",
+      arguments: { ...targetRef, action: removeIntent ? "remove" : "save" },
+    };
+  }
+
+  if (/\b(book|schedule|reserve|appointment)\b/i.test(q) && /\b(inspection|hub|checkup)\b/i.test(q)) {
+    const phoneMatch = q.match(/\b(03\d{2}[-\s]?\d{7}|\+92\s?3\d{2}[-\s]?\d{7})\b/);
+    return {
+      name: "book_inspection_slot",
+      arguments: {
+        ...targetRef,
+        ...(matchedCity ? { city: matchedCity } : {}),
+        ...(phoneMatch ? { contactPhone: phoneMatch[1] } : {}),
+      },
+    };
+  }
+
+  if (/\b(send|message|contact|inquire|inquiry|ask seller)\b/i.test(q) && /\b(seller|inquiry|message|owner)\b/i.test(q) && (carContext?.carId || carTitleHint)) {
+    return {
+      name: "send_seller_inquiry",
+      arguments: {
+        ...targetRef,
+        message: query,
+      },
+    };
+  }
 
   // 1. Inspection hubs query
   if (/\b(hub|hubs|center|centres|centers|branch|branches|address|location)\b/i.test(q) && /inspect/i.test(q)) {
@@ -311,6 +349,14 @@ function planFastMcpCall(query) {
     return { name: "search_cars", arguments: args };
   }
 
+  // 4. Contextual Car Details query (when user clicked "Ask AI about this car" on CarDetailsPage)
+  if (carContext?.carId && !/\b(all cars|other cars|inventory|show cars|compare)\b/i.test(q)) {
+    return {
+      name: "get_car_details",
+      arguments: { carId: String(carContext.carId) },
+    };
+  }
+
   return null;
 }
 
@@ -370,7 +416,13 @@ Rules:
  * Stream a conversational turn through AutoBazaar MCP Server + local Ollama.
  * Emits structured progress events for instant UI updates & live token streaming.
  */
-export async function streamChatWithMcp({ query, conversationHistory = [], onEvent }) {
+export async function streamChatWithMcp({
+  query,
+  conversationHistory = [],
+  carContext = null,
+  user = null,
+  onEvent,
+}) {
   const startedAt = Date.now();
   const emit = (event) => {
     try {
@@ -388,11 +440,15 @@ export async function streamChatWithMcp({ query, conversationHistory = [], onEve
 
   const toolsUsed = [];
   const collectedCarsMap = new Map();
+  let lastActionResult = null;
+  let requiresAuth = false;
 
   const runToolCall = async (name, args) => {
     const t0 = Date.now();
     emit({ type: "status", message: `Running MCP tool: ${name}...` });
-    const result = await client.callTool({ name, arguments: args });
+    const result = await mcpAuthStorage.run({ user }, () =>
+      client.callTool({ name, arguments: args })
+    );
     const durationMs = Date.now() - t0;
 
     const textContent = (result?.content || [])
@@ -400,11 +456,24 @@ export async function streamChatWithMcp({ query, conversationHistory = [], onEve
       .map((c) => c.text)
       .join("\n");
 
-    const structuredCars = result?.structuredContent?.cars;
-    if (Array.isArray(structuredCars)) {
-      for (const car of structuredCars) {
+    const structured = result?.structuredContent || {};
+    if (Array.isArray(structured.cars)) {
+      for (const car of structured.cars) {
         if (car?._id) collectedCarsMap.set(String(car._id), car);
       }
+    }
+    if (structured.requiresAuth) {
+      requiresAuth = true;
+    }
+    if (structured.actionResult) {
+      lastActionResult = structured.actionResult;
+    }
+    if (structured.requiresAuth || structured.actionResult) {
+      emit({
+        type: "action",
+        requiresAuth: Boolean(structured.requiresAuth),
+        actionResult: structured.actionResult || null,
+      });
     }
 
     const toolRecord = {
@@ -432,7 +501,7 @@ export async function streamChatWithMcp({ query, conversationHistory = [], onEve
 
   try {
     // FAST PATH: Direct deterministic MCP tool dispatch (~15ms) + single streaming LLM call
-    const fastPlan = planFastMcpCall(query);
+    const fastPlan = planFastMcpCall(query, carContext);
 
     if (fastPlan) {
       const toolText = await runToolCall(fastPlan.name, fastPlan.arguments);
@@ -577,6 +646,8 @@ export async function streamChatWithMcp({ query, conversationHistory = [], onEve
         : "I checked the AutoBazaar inventory via MCP, and no matching vehicles are currently listed."),
     cars: returnedCars,
     toolsUsed,
+    actionResult: lastActionResult,
+    requiresAuth,
     mode: "mcp",
     elapsedMs: Date.now() - startedAt,
   };
@@ -588,6 +659,11 @@ export async function streamChatWithMcp({ query, conversationHistory = [], onEve
 /**
  * Non-streaming wrapper returning complete JSON result.
  */
-export async function chatWithMcp({ query, conversationHistory = [] }) {
-  return streamChatWithMcp({ query, conversationHistory });
+export async function chatWithMcp({
+  query,
+  conversationHistory = [],
+  carContext = null,
+  user = null,
+}) {
+  return streamChatWithMcp({ query, conversationHistory, carContext, user });
 }

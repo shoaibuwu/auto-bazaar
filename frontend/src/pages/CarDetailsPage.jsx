@@ -516,6 +516,44 @@ export default function CarDetailsPage({
               </span>
             </button>
 
+            {/* Ask AI about this car (MCP get_car_details) */}
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(
+                  new CustomEvent("autobazaar:ask-car-ai", {
+                    detail: {
+                      carId: car.id,
+                      title: car.title,
+                      priceFormatted: car.priceFormatted,
+                      initialPrompt: `Review this ${car.year} ${car.title} (${car.priceFormatted}) — is it good value and how is its inspection status?`,
+                    },
+                  })
+                );
+              }}
+              className="w-full p-3 rounded-2xl bg-surface-container-low hover:bg-indigo-500/10 border border-indigo-500/30 hover:border-indigo-500/60 text-on-surface transition-all flex items-center justify-between gap-3 cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0 text-left">
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-lg">smart_toy</span>
+                </div>
+                <div className="min-w-0">
+                  <div className="font-bold text-xs sm:text-sm text-on-surface flex items-center gap-1.5">
+                    <span>Ask AI about this car</span>
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[9px] font-bold uppercase tracking-wider">
+                      MCP
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-on-surface-variant truncate">
+                    Analyze price, mileage &amp; 204-pt inspection
+                  </div>
+                </div>
+              </div>
+              <span className="material-symbols-outlined text-base text-indigo-500 shrink-0">
+                auto_awesome
+              </span>
+            </button>
+
           </div>
 
           {/* Platform Guarantee Reminder */}

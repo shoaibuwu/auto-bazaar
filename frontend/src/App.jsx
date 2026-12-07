@@ -363,7 +363,7 @@ export default function App() {
       )}
 
       {/* Website AI Chat powered by AutoBazaar MCP Server (Hidden on Admin Console) */}
-      {!isAdminRoute && <AiChatWidget />}
+      {!isAdminRoute && <AiChatWidget onOpenAuth={() => setIsAuthModalOpen(true)} />}
 
       {/* Authentication Modal */}
       <AuthModal

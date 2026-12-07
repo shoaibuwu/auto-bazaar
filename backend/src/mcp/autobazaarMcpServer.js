@@ -1,10 +1,39 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import mongoose from "mongoose";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import Car from "../models/car.model.js";
-import InspectionBooking from "../models/inspectionBooking.model.js";
+import Favorite from "../models/favorite.model.js";
+import Inquiry from "../models/inquiry.model.js";
+import InspectionBooking, { INSPECTION_TIME_SLOTS } from "../models/inspectionBooking.model.js";
 import InspectionHub from "../models/inspectionHub.model.js";
 import InspectionStandard from "../models/inspectionStandard.model.js";
+import { seedInspectionSystemIfEmpty } from "../utils/seedInspectionData.js";
+import { notifyOnInspectionUpdate, notifyOnChatMessage } from "../utils/notification.util.js";
+
+/**
+ * Request-scoped authentication store for in-process MCP action tools.
+ * Populated from Express req.user (verified JWT) — never from LLM arguments.
+ */
+export const mcpAuthStorage = new AsyncLocalStorage();
+
+async function resolvePublishedCar({ carId, titleQuery }) {
+  if (carId && mongoose.Types.ObjectId.isValid(carId)) {
+    return Car.findOne({ _id: carId, status: "published" });
+  }
+  if (titleQuery && String(titleQuery).trim()) {
+    const escaped = String(titleQuery).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return Car.findOne({
+      status: "published",
+      $or: [
+        { title: { $regex: escaped, $options: "i" } },
+        { model: { $regex: escaped, $options: "i" } },
+        { make: { $regex: escaped, $options: "i" } },
+      ],
+    });
+  }
+  return null;
+}
 
 /**
  * Format PKR numeric price into readable Pakistani units (Lac / Crore).
@@ -477,6 +506,365 @@ export function createAutobazaarMcpServer() {
       return {
         content: [{ type: "text", text: summary }],
         structuredContent: { total: cars.length, cars: serialized },
+      };
+    }
+  );
+
+  // 6. Action Tool: save_car_to_favorites
+  server.registerTool(
+    "save_car_to_favorites",
+    {
+      description:
+        "Save or remove a published car in the logged-in user's AutoBazaar favorites list. Requires an authenticated user session.",
+      inputSchema: {
+        carId: z.string().optional().describe("MongoDB Car _id to save or remove"),
+        titleQuery: z.string().optional().describe("Car title or model name if carId is unknown"),
+        action: z
+          .string()
+          .optional()
+          .describe("'save' (default), 'remove', or 'toggle'"),
+      },
+    },
+    async ({ carId, titleQuery, action = "save" }) => {
+      const currentUser = mcpAuthStorage.getStore()?.user || null;
+      if (!currentUser?._id) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Authentication required: Please sign in to save cars to your AutoBazaar favorites.",
+            },
+          ],
+          structuredContent: { requiresAuth: true, action: "favorite" },
+        };
+      }
+
+      const car = await resolvePublishedCar({ carId, titleQuery });
+      if (!car) {
+        return {
+          content: [{ type: "text", text: "Could not find that published car listing to save." }],
+          structuredContent: { actionResult: null },
+        };
+      }
+
+      const existing = await Favorite.findOne({ user: currentUser._id, car: car._id });
+      const normalizedAction = String(action || "save").toLowerCase().trim();
+      let isFavorited = Boolean(existing);
+
+      if (normalizedAction === "remove" || (normalizedAction === "toggle" && existing)) {
+        if (existing) await existing.deleteOne();
+        isFavorited = false;
+      } else if (!existing) {
+        await Favorite.create({ user: currentUser._id, car: car._id });
+        isFavorited = true;
+      }
+
+      const serialized = serializeCarCard(car);
+      return {
+        content: [
+          {
+            type: "text",
+            text: isFavorited
+              ? `Saved "${car.title}" (${formatPKR(car.price)}) to your AutoBazaar favorites.`
+              : `Removed "${car.title}" from your AutoBazaar favorites.`,
+          },
+        ],
+        structuredContent: {
+          requiresAuth: false,
+          cars: [serialized],
+          actionResult: {
+            type: "favorite",
+            isFavorited,
+            carId: String(car._id),
+            carTitle: car.title,
+          },
+        },
+      };
+    }
+  );
+
+  // 7. Action Tool: book_inspection_slot
+  server.registerTool(
+    "book_inspection_slot",
+    {
+      description:
+        "Book a 204-point physical inspection appointment at an AutoBazaar hub for a vehicle. Requires an authenticated user session.",
+      inputSchema: {
+        carId: z.string().optional().describe("MongoDB Car _id if inspecting a listed car"),
+        titleQuery: z.string().optional().describe("Car title or model name if carId is unknown"),
+        city: z.string().optional().describe("Preferred hub city (e.g. 'Lahore', 'Karachi', 'Islamabad')"),
+        preferredDate: z.string().optional().describe("Preferred date (YYYY-MM-DD); defaults to tomorrow"),
+        timeSlot: z.string().optional().describe("Preferred slot (e.g. '10:00 AM - 12:00 PM')"),
+        contactPhone: z.string().optional().describe("Contact phone number (falls back to user's saved phone)"),
+        notes: z.string().optional().describe("Optional buyer notes"),
+      },
+    },
+    async ({ carId, titleQuery, city, preferredDate, timeSlot, contactPhone, notes = "" }) => {
+      const currentUser = mcpAuthStorage.getStore()?.user || null;
+      if (!currentUser?._id) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Authentication required: Please sign in to book a 204-point inspection slot.",
+            },
+          ],
+          structuredContent: { requiresAuth: true, action: "inspection_booking" },
+        };
+      }
+
+      await seedInspectionSystemIfEmpty();
+      const car = await resolvePublishedCar({ carId, titleQuery });
+      const targetCity = city?.trim() || car?.city || "";
+
+      let hub = null;
+      if (targetCity) {
+        hub = await InspectionHub.findOne({
+          isActive: true,
+          city: { $regex: targetCity, $options: "i" },
+        }).lean();
+      }
+      if (!hub) {
+        hub = await InspectionHub.findOne({ isActive: true }).sort({ sortOrder: 1 }).lean();
+      }
+      if (!hub) {
+        return {
+          content: [{ type: "text", text: "No active inspection hubs are currently available." }],
+          structuredContent: { actionResult: null },
+        };
+      }
+
+      if (car) {
+        const existingBooking = await InspectionBooking.findOne({
+          user: currentUser._id,
+          car: car._id,
+          status: { $in: ["scheduled", "in_progress"] },
+        });
+        if (existingBooking) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `You already have an active inspection booking for "${car.title}" (${existingBooking.timeSlot}).`,
+              },
+            ],
+            structuredContent: {
+              requiresAuth: false,
+              cars: [serializeCarCard(car)],
+              actionResult: {
+                type: "inspection_booking",
+                alreadyExists: true,
+                bookingId: String(existingBooking._id),
+                hubName: hub.name,
+                hubCity: hub.city,
+                preferredDate: existingBooking.preferredDate,
+                timeSlot: existingBooking.timeSlot,
+                vehicleLabel: existingBooking.vehicleLabel,
+              },
+            },
+          };
+        }
+      }
+
+      const phone = (contactPhone || currentUser.phoneNumber || "").trim();
+      if (!phone) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Please include a contact phone number (e.g. '0300-1234567') so we can confirm your inspection booking.",
+            },
+          ],
+          structuredContent: { requiresAuth: false, needsPhone: true },
+        };
+      }
+
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const parsedDate = preferredDate && !Number.isNaN(Date.parse(preferredDate))
+        ? new Date(preferredDate)
+        : tomorrow;
+      const resolvedSlot = INSPECTION_TIME_SLOTS.includes(timeSlot)
+        ? timeSlot
+        : INSPECTION_TIME_SLOTS[0];
+      const vehicleLabel = car
+        ? `${car.year} ${car.make} ${car.model}`.trim()
+        : titleQuery?.trim() || "Buyer Pre-Purchase Vehicle";
+
+      const booking = await InspectionBooking.create({
+        user: currentUser._id,
+        car: car ? car._id : null,
+        hub: hub._id,
+        bookingType: "buyer_pre_purchase",
+        vehicleLabel,
+        registrationCity: car?.city || hub.city,
+        contactPhone: phone,
+        preferredDate: parsedDate,
+        timeSlot: resolvedSlot,
+        notes: String(notes || "").slice(0, 600),
+        status: "scheduled",
+        grade: "Pending",
+      });
+
+      if (car && car.inspectionStatus === "not_inspected") {
+        car.inspectionStatus = "scheduled";
+        car.latestInspectionBooking = booking._id;
+        await car.save();
+      }
+
+      notifyOnInspectionUpdate({ booking, status: "confirmed" }).catch(() => {});
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Booked 204-point inspection for "${vehicleLabel}" at ${hub.name} (${hub.city}) on ${parsedDate.toLocaleDateString("en-PK")} (${resolvedSlot}).`,
+          },
+        ],
+        structuredContent: {
+          requiresAuth: false,
+          cars: car ? [serializeCarCard(car)] : [],
+          actionResult: {
+            type: "inspection_booking",
+            bookingId: String(booking._id),
+            hubName: hub.name,
+            hubCity: hub.city,
+            preferredDate: parsedDate.toISOString(),
+            timeSlot: resolvedSlot,
+            vehicleLabel,
+          },
+        },
+      };
+    }
+  );
+
+  // 8. Action Tool: send_seller_inquiry
+  server.registerTool(
+    "send_seller_inquiry",
+    {
+      description:
+        "Send a buyer inquiry message (or offer) to the seller of a published car listing. Requires an authenticated user session.",
+      inputSchema: {
+        carId: z.string().optional().describe("MongoDB Car _id"),
+        titleQuery: z.string().optional().describe("Car title/model if carId is unknown"),
+        message: z
+          .string()
+          .optional()
+          .describe("Inquiry message to send to the seller"),
+        offerPricePKR: z.coerce.number().optional().describe("Optional offer amount in PKR"),
+      },
+    },
+    async ({ carId, titleQuery, message, offerPricePKR }) => {
+      const currentUser = mcpAuthStorage.getStore()?.user || null;
+      if (!currentUser?._id) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Authentication required: Please sign in to send an inquiry to the seller.",
+            },
+          ],
+          structuredContent: { requiresAuth: true, action: "inquiry" },
+        };
+      }
+
+      const car = await resolvePublishedCar({ carId, titleQuery });
+      if (!car) {
+        return {
+          content: [{ type: "text", text: "Could not find that published car listing to inquire about." }],
+          structuredContent: { actionResult: null },
+        };
+      }
+
+      if (String(car.seller) === String(currentUser._id)) {
+        return {
+          content: [{ type: "text", text: "You cannot send a buyer inquiry on your own car listing." }],
+          structuredContent: { actionResult: null },
+        };
+      }
+
+      const msgText =
+        (message && message.trim()) ||
+        `Hi, I am interested in your ${car.year} ${car.title}. Is it still available for viewing?`;
+      const now = new Date();
+      const hasOffer = typeof offerPricePKR === "number" && offerPricePKR > 0;
+      const msgType = hasOffer ? "offer" : "text";
+      const lastSummary = hasOffer
+        ? `Offer: PKR ${offerPricePKR.toLocaleString("en-PK")} — ${msgText}`
+        : msgText;
+
+      let inquiry = await Inquiry.findOne({ car: car._id, buyer: currentUser._id });
+      if (inquiry) {
+        inquiry.deletedByBuyer = false;
+        inquiry.deletedBySeller = false;
+        inquiry.messages.push({
+          sender: currentUser._id,
+          text: msgText,
+          messageType: msgType,
+          offerPrice: hasOffer ? offerPricePKR : null,
+          readBy: [currentUser._id],
+          createdAt: now,
+        });
+        inquiry.lastMessage = lastSummary;
+        inquiry.lastMessageAt = now;
+        inquiry.lastSender = currentUser._id;
+        inquiry.unreadBySeller = (inquiry.unreadBySeller || 0) + 1;
+        inquiry.unreadByBuyer = 0;
+        inquiry.status = "unread";
+        await inquiry.save();
+      } else {
+        inquiry = await Inquiry.create({
+          car: car._id,
+          buyer: currentUser._id,
+          seller: car.seller,
+          message: msgText,
+          messages: [
+            {
+              sender: currentUser._id,
+              text: msgText,
+              messageType: msgType,
+              offerPrice: hasOffer ? offerPricePKR : null,
+              readBy: [currentUser._id],
+              createdAt: now,
+            },
+          ],
+          lastMessage: lastSummary,
+          lastMessageAt: now,
+          lastSender: currentUser._id,
+          unreadByBuyer: 0,
+          unreadBySeller: 1,
+          phone: currentUser.phoneNumber || "",
+          status: "unread",
+        });
+      }
+
+      notifyOnChatMessage({
+        recipientUserId: car.seller,
+        senderName: currentUser.name || "A buyer",
+        carTitle: car.title,
+        messagePreview: lastSummary,
+        inquiryId: inquiry._id,
+        carId: car._id,
+      }).catch(() => {});
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Inquiry sent to the seller for "${car.title}": "${msgText}"`,
+          },
+        ],
+        structuredContent: {
+          requiresAuth: false,
+          cars: [serializeCarCard(car)],
+          actionResult: {
+            type: "inquiry",
+            inquiryId: String(inquiry._id),
+            carId: String(car._id),
+            carTitle: car.title,
+            message: msgText,
+          },
+        },
       };
     }
   );

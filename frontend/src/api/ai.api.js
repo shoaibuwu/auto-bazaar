@@ -17,8 +17,12 @@ export async function askAiAdvisor(query, history = []) {
  * @param {string} query - User question in English or Roman Urdu
  * @param {Array} history - Prior conversation turns [{ role, content }]
  */
-export async function askMcpChat(query, history = []) {
-  const response = await api.post("/ai/mcp-chat", { query, history }, { timeout: 95000 });
+export async function askMcpChat(query, history = [], carContext = null) {
+  const response = await api.post(
+    "/ai/mcp-chat",
+    { query, history, carContext },
+    { timeout: 95000 }
+  );
   return response?.data || response || {};
 }
 
@@ -26,12 +30,12 @@ export async function askMcpChat(query, history = []) {
  * Stream AutoBazaar MCP AI response over Server-Sent Events (SSE)
  * Emits status, tool calls, immediate car cards, live tokens, and done payload.
  */
-export async function streamMcpChat(query, history = [], onEvent) {
+export async function streamMcpChat(query, history = [], onEvent, carContext = null) {
   const response = await fetch(`${API_BASE}/ai/mcp-chat/stream`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, history }),
+    body: JSON.stringify({ query, history, carContext }),
   });
 
   if (!response.ok || !response.body) {

@@ -97,7 +97,7 @@ function FormattedMessage({ text }) {
   );
 }
 
-export default function AiChatWidget() {
+export default function AiChatWidget({ onOpenAuth }) {
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [input, setInput] = useState("");
@@ -105,9 +105,31 @@ export default function AiChatWidget() {
   const [messages, setMessages] = useState([]);
   const [mcpTools, setMcpTools] = useState([]);
   const [showToolsPanel, setShowToolsPanel] = useState(false);
+  const [carContext, setCarContext] = useState(null);
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const sendMessageRef = useRef(null);
+
+  useEffect(() => {
+    const handleAskCarAi = (event) => {
+      const detail = event?.detail;
+      if (!detail?.carId) return;
+      const nextContext = {
+        carId: detail.carId,
+        title: detail.title || "Selected Vehicle",
+        priceFormatted: detail.priceFormatted || "",
+      };
+      setCarContext(nextContext);
+      setIsOpen(true);
+      if (detail.initialPrompt) {
+        sendMessageRef.current?.(detail.initialPrompt, nextContext);
+      }
+    };
+
+    window.addEventListener("autobazaar:ask-car-ai", handleAskCarAi);
+    return () => window.removeEventListener("autobazaar:ask-car-ai", handleAskCarAi);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -134,9 +156,10 @@ export default function AiChatWidget() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
 
-  const sendMessage = async (text) => {
+  const sendMessage = async (text, overrideCarContext = undefined) => {
     const q = text.trim();
     if (!q || isLoading) return;
+    const activeContext = overrideCarContext !== undefined ? overrideCarContext : carContext;
 
     const historyForApi = messages
       .filter((m) => m.content)
@@ -184,6 +207,12 @@ export default function AiChatWidget() {
             ...m,
             cars: event.cars,
           }));
+        } else if (event.type === "action") {
+          updateAssistant((m) => ({
+            ...m,
+            requiresAuth: Boolean(event.requiresAuth || m.requiresAuth),
+            actionResult: event.actionResult || m.actionResult,
+          }));
         } else if (event.type === "token" && event.text) {
           updateAssistant((m) => ({
             ...m,
@@ -196,6 +225,8 @@ export default function AiChatWidget() {
             content: event.answer || m.content,
             cars: Array.isArray(event.cars) ? event.cars : m.cars,
             toolsUsed: Array.isArray(event.toolsUsed) ? event.toolsUsed : m.toolsUsed,
+            actionResult: event.actionResult || m.actionResult,
+            requiresAuth: Boolean(event.requiresAuth || m.requiresAuth),
             elapsedMs: event.elapsedMs ?? null,
             statusText: "",
             isStreaming: false,
@@ -208,14 +239,14 @@ export default function AiChatWidget() {
             isStreaming: false,
           }));
         }
-      });
+      }, activeContext);
 
       // Ensure streaming flag clears if SSE closes without explicit done
       updateAssistant((m) => (m.isStreaming ? { ...m, isStreaming: false, statusText: "" } : m));
     } catch {
       // Fallback to standard JSON endpoint if SSE is unavailable
       try {
-        const data = await askMcpChat(q, historyForApi);
+        const data = await askMcpChat(q, historyForApi, activeContext);
         updateAssistant((m) => ({
           ...m,
           content:
@@ -223,6 +254,8 @@ export default function AiChatWidget() {
             "I checked AutoBazaar's live MCP server, please try rephrasing your query.",
           cars: Array.isArray(data?.cars) ? data.cars : [],
           toolsUsed: Array.isArray(data?.toolsUsed) ? data.toolsUsed : [],
+          actionResult: data?.actionResult || null,
+          requiresAuth: Boolean(data?.requiresAuth),
           elapsedMs: data?.elapsedMs ?? null,
           statusText: "",
           isStreaming: false,
@@ -243,6 +276,8 @@ export default function AiChatWidget() {
       setIsLoading(false);
     }
   };
+
+  sendMessageRef.current = sendMessage;
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -346,6 +381,29 @@ export default function AiChatWidget() {
                   </span>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Active Car Context Banner */}
+          {carContext?.carId && (
+            <div className="px-3.5 py-2 bg-emerald-500/10 dark:bg-emerald-500/15 border-b border-emerald-500/20 flex items-center justify-between gap-2 shrink-0 text-left">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-sm text-emerald-600 dark:text-emerald-400 shrink-0">
+                  directions_car
+                </span>
+                <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">
+                  Inspecting: {carContext.title}
+                  {carContext.priceFormatted ? ` (${carContext.priceFormatted})` : ""}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCarContext(null)}
+                className="text-emerald-700 dark:text-emerald-300 hover:opacity-75 p-0.5 shrink-0"
+                title="Clear car focus"
+              >
+                <span className="material-symbols-outlined text-sm">close</span>
+              </button>
             </div>
           )}
 
@@ -510,6 +568,54 @@ export default function AiChatWidget() {
                   </div>
                 )}
 
+                {/* Action Confirmation / Auth Prompt */}
+                {msg.role === "assistant" && msg.actionResult && (
+                  <div className="mt-2 w-full rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/25 px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="material-symbols-outlined text-base text-emerald-600 dark:text-emerald-400 shrink-0">
+                        task_alt
+                      </span>
+                      <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate">
+                        {msg.actionResult.type === "favorite"
+                          ? msg.actionResult.isFavorited
+                            ? `Saved: ${msg.actionResult.carTitle}`
+                            : `Removed: ${msg.actionResult.carTitle}`
+                          : msg.actionResult.type === "inspection_booking"
+                          ? `Booked at ${msg.actionResult.hubCity} Hub (${msg.actionResult.timeSlot})`
+                          : msg.actionResult.type === "inquiry"
+                          ? `Inquiry sent for ${msg.actionResult.carTitle}`
+                          : "Action completed"}
+                      </span>
+                    </div>
+                    <Link
+                      to={
+                        msg.actionResult.type === "favorite"
+                          ? "/saved"
+                          : msg.actionResult.type === "inspection_booking"
+                          ? "/inspections"
+                          : "/inquiries"
+                      }
+                      onClick={() => setIsOpen(false)}
+                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline shrink-0"
+                    >
+                      Open →
+                    </Link>
+                  </div>
+                )}
+
+                {msg.role === "assistant" && msg.requiresAuth && !msg.isStreaming && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth?.()}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
+                    >
+                      <span className="material-symbols-outlined text-sm">login</span>
+                      <span>Sign in to complete this action</span>
+                    </button>
+                  </div>
+                )}
+
                 {/* Response Latency Footer */}
                 {msg.role === "assistant" && !msg.isStreaming && typeof msg.elapsedMs === "number" && (
                   <span className="mt-1 px-1 text-[10px] text-on-surface-variant/70 dark:text-slate-500 flex items-center gap-1">
@@ -524,6 +630,26 @@ export default function AiChatWidget() {
 
             <div ref={messagesEndRef} />
           </div>
+
+          {/* Quick Contextual Action Chips when viewing a specific Car */}
+          {carContext?.carId && !isLoading && (
+            <div className="px-3 py-1.5 border-t border-outline-variant/20 dark:border-[#26324B] bg-surface-container-lowest/80 dark:bg-[#0F1624] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+              {[
+                { label: "Save car", prompt: "Save this car to my favorites" },
+                { label: "Book inspection", prompt: "Book an inspection for this car" },
+                { label: "Message seller", prompt: "Send an inquiry to the seller about this car" },
+              ].map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => sendMessage(chip.prompt)}
+                  className="shrink-0 px-2.5 py-1 rounded-full bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20 text-[10px] font-semibold transition-colors"
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Input Bar */}
           <form
