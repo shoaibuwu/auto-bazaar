@@ -11,7 +11,7 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     const checkAuthStatus = async () => {
       try {
-        const response = await api.get("/auth/me");
+        const response = await api.get("/auth/session");
         if (response.success && response.data?.user) {
           setUser(response.data.user);
         }

@@ -64,7 +64,7 @@ const carSchema = new mongoose.Schema(
     bodyType: {
       type: String,
       trim: true,
-      default: "sedan",
+      default: "",
     },
     description: {
       type: String,
@@ -119,6 +119,22 @@ const carSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+const HATCHBACK_MODELS = /\b(alto|cultus|wagon\s?r|vitz|mira|picanto|swift|passo|aqua|move|dayz|ek|cuore|mehran|santro|bolan|brio|march|note|pixis|pleo|n-?one|n-?box)\b/i;
+const SUV_CROSSOVER_MODELS = /\b(sportage|tucson|fortuner|prado|land\s?cruiser|revo|hilux|vezel|hr-?v|br-?v|cr-?v|corolla\s?cross|haval|jolion|hs|zs|oshan|tiggo|stonic|raize|rocky|rush|pajero|jimny)\b/i;
+
+export function inferCarBodyType({ make = "", model = "", title = "" } = {}) {
+  const combined = `${make} ${model} ${title}`.toLowerCase();
+  if (HATCHBACK_MODELS.test(combined)) return "hatchback";
+  if (SUV_CROSSOVER_MODELS.test(combined)) return "suv";
+  return "sedan";
+}
+
+carSchema.pre("save", function () {
+  if (!this.bodyType || !this.bodyType.trim()) {
+    this.bodyType = inferCarBodyType(this);
+  }
+});
 
 // Indexes for fast querying in search (Compound indexes with status: 'published')
 carSchema.index({ status: 1, createdAt: -1 });

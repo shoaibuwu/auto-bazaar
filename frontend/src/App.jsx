@@ -1,22 +1,31 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { Routes, Route, useNavigate, useLocation } from "react-router-dom";
 import Header from "./components/layout/Header";
 import Footer from "./components/layout/Footer";
 import MobileBottomNav from "./components/layout/MobileBottomNav";
 import AuthModal from "./components/auth/AuthModal";
 import HomePage from "./pages/HomePage";
-import CarDetailsPage from "./pages/CarDetailsPage";
-import SellCarPage from "./pages/SellCarPage";
-import AdminModerationPage from "./pages/AdminModerationPage";
-import InquiriesPage from "./pages/InquiriesPage";
-import InspectionsPage from "./pages/InspectionsPage";
-import SavedCarsPage from "./pages/SavedCarsPage";
-import ProfilePage from "./pages/ProfilePage";
-import NotificationsPage from "./pages/NotificationsPage";
-import BuyerDashboardPage from "./pages/BuyerDashboardPage";
 import AiChatWidget from "./components/ai/AiChatWidget";
 import { useAuth } from "./context/AuthContext";
 import { toggleFavoriteCar, getUserFavorites } from "./api/cars.api";
+
+const CarDetailsPage = lazy(() => import("./pages/CarDetailsPage"));
+const SellCarPage = lazy(() => import("./pages/SellCarPage"));
+const AdminModerationPage = lazy(() => import("./pages/AdminModerationPage"));
+const InquiriesPage = lazy(() => import("./pages/InquiriesPage"));
+const InspectionsPage = lazy(() => import("./pages/InspectionsPage"));
+const SavedCarsPage = lazy(() => import("./pages/SavedCarsPage"));
+const ProfilePage = lazy(() => import("./pages/ProfilePage"));
+const NotificationsPage = lazy(() => import("./pages/NotificationsPage"));
+const BuyerDashboardPage = lazy(() => import("./pages/BuyerDashboardPage"));
+
+const PageLoader = () => (
+  <div className="min-h-[60vh] flex items-center justify-center">
+    <span className="material-symbols-outlined animate-spin text-3xl text-primary">
+      progress_activity
+    </span>
+  </div>
+);
 
 const GUEST_FAVORITES_KEY = "autobazaar_guest_favorites";
 
@@ -258,7 +267,8 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className={`w-full min-h-screen flex-1 transition-colors duration-200 ${isAdminRoute ? "" : "pt-16 pb-16 md:pb-0 bg-background"}`}>
-        <Routes>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
           <Route
             path="/"
             element={
@@ -337,6 +347,7 @@ export default function App() {
             }
           />
         </Routes>
+        </Suspense>
       </main>
 
       {/* Consumer Footer (Hidden on Admin Console) */}

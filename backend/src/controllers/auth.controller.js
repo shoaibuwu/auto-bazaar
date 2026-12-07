@@ -120,3 +120,18 @@ export const getMe = asyncHandler(async (req, res) => {
     )
   );
 });
+
+/**
+ * @desc    Check current session without throwing 401 for guests
+ * @route   GET /api/v1/auth/session
+ * @access  Public
+ */
+export const getSession = asyncHandler(async (req, res) => {
+  return res.status(200).json(
+    new ApiResponse(
+      200,
+      { user: req.user || null },
+      req.user ? "Active session found" : "Guest session"
+    )
+  );
+});

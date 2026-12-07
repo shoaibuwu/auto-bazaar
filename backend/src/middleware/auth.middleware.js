@@ -5,34 +5,32 @@ import asyncHandler from "../utils/asyncHandler.js";
 import User from "../models/user.model.js";
 
 /**
+ * Extract JWT from HttpOnly cookie or Authorization Bearer header.
+ */
+function extractAuthToken(req) {
+  if (req.cookies && req.cookies.token) {
+    return req.cookies.token;
+  }
+  if (req.headers.authorization && req.headers.authorization.startsWith("Bearer ")) {
+    return req.headers.authorization.split(" ")[1];
+  }
+  return null;
+}
+
+/**
  * Authentication Middleware
  * Checks for JWT in HttpOnly cookie or Authorization Bearer header.
  * Verifies token and attaches user document to req.user.
  */
 export const authenticate = asyncHandler(async (req, res, next) => {
-  let token;
-
-  // 1. Check HttpOnly cookie first (recommended for browser security)
-  if (req.cookies && req.cookies.token) {
-    token = req.cookies.token;
-  }
-  // 2. Fallback to Bearer token header (useful for Postman, mobile clients)
-  else if (
-    req.headers.authorization &&
-    req.headers.authorization.startsWith("Bearer ")
-  ) {
-    token = req.headers.authorization.split(" ")[1];
-  }
+  const token = extractAuthToken(req);
 
   if (!token) {
     throw new ApiError(401, "Not authenticated. Please log in to gain access.");
   }
 
   try {
-    // Verify token
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    // Check if user still exists in DB
     const currentUser = await User.findById(decoded.id);
     if (!currentUser) {
       throw new ApiError(
@@ -41,7 +39,6 @@ export const authenticate = asyncHandler(async (req, res, next) => {
       );
     }
 
-    // Attach user to the request object
     req.user = currentUser;
     next();
   } catch (error) {
@@ -54,6 +51,26 @@ export const authenticate = asyncHandler(async (req, res, next) => {
     throw error;
   }
 });
+
+/**
+ * Optional Authentication Middleware
+ * Attaches req.user when a valid JWT is present, or leaves req.user = null for guests.
+ */
+export const optionalAuthenticate = async (req, res, next) => {
+  const token = extractAuthToken(req);
+  if (!token) {
+    req.user = null;
+    return next();
+  }
+
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    req.user = (await User.findById(decoded.id)) || null;
+  } catch {
+    req.user = null;
+  }
+  return next();
+};
 
 /**
  * Authorization Middleware (Role-Based Access Control)
